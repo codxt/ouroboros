@@ -2,6 +2,7 @@ import { refreshModelCatalog } from './settings_catalog.js';
 import { bindEffortSegments, syncEffortSegments } from './settings_controls.js';
 import { bindLocalModelControls } from './settings_local_model.js';
 import { applyMcpSettings, collectMcpSettings, initMcpSettings } from './mcp_settings.js';
+import { initProviderChainSettings } from './provider_chain_settings.js';
 import { SECRET_KEYS, bindSecretInputs, bindSettingsTabs, renderSettingsPage } from './settings_ui.js';
 import { showToast } from './toast.js';
 import { escapeHtmlAttr as escapeHtml, formatDualVersion } from './utils.js';
@@ -294,6 +295,7 @@ export function initSettings({ state, setBeforePageLeave, ws } = {}) {
     bindSecretInputs(page);
     bindEffortSegments(page);
     bindLocalModelControls({ state });
+    initProviderChainSettings({ setStatus });
     // Best-effort About version from /api/health.
     apiFetch('/api/health')
         .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
@@ -905,6 +907,28 @@ export function initSettings({ state, setBeforePageLeave, ws } = {}) {
 
     byId('btn-refresh-model-catalog').addEventListener('click', async () => {
         await refreshModelCatalog();
+    });
+
+    byId('btn-use-provider-chain-roles')?.addEventListener('click', () => {
+        const values = {
+            's-model': 'provider-chain::main',
+            's-model-code': 'provider-chain::code',
+            's-model-light': 'provider-chain::light',
+            's-model-consciousness': 'provider-chain::main',
+            's-model-fallback': 'provider-chain::light',
+            's-review-models': 'provider-chain::code,provider-chain::main',
+            's-scope-review-models': 'provider-chain::code,provider-chain::main',
+            's-deep-self-review-model': 'provider-chain::main',
+        };
+        Object.entries(values).forEach(([id, value]) => {
+            const input = byId(id);
+            if (input) {
+                input.value = value;
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+        });
+        setStatus('Provider Chain roles applied to model slots. Save settings to persist.', 'ok');
+        updateSettingsDirtyState();
     });
 
     byId('btn-reload-settings')?.addEventListener('click', async () => {

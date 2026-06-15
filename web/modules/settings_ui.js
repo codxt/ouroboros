@@ -241,21 +241,31 @@ export function renderSettingsPage() {
         <div class="settings-shell">
             <div class="settings-scroll scroll-fade-y">
                 <section class="settings-panel active" data-settings-panel="providers">
-                    <div class="settings-section-copy">
-                        Configure remote providers and the optional network gate. Secret fields now have explicit
-                        <code>Clear</code> actions so masked values can be removed intentionally.
-                    </div>
-                    ${PROVIDER_CARDS.map(providerSettingsCard).join('')}
-                    <div class="form-section compact">
-                        <h3>Legacy Compatibility</h3>
-                        <div class="form-row">
-                            <div class="form-field">
-                                <label>Legacy OpenAI Base URL</label>
-                                <input id="s-openai-base-url" placeholder="https://api.openai.com/v1 or compatible endpoint">
+                    <div id="provider-chain-settings"></div>
+                    <details class="form-section compact settings-legacy-providers">
+                        <summary>
+                            <div class="settings-provider-title">
+                                <span>Advanced / Legacy Providers</span>
+                            </div>
+                            <span class="settings-provider-hint">Upstream compatibility fields</span>
+                        </summary>
+                        <div class="settings-provider-body">
+                            <div class="settings-section-copy">
+                                Provider Chain Mode is active. Legacy provider fields are kept for upstream compatibility only.
+                            </div>
+                            ${PROVIDER_CARDS.map(providerSettingsCard).join('')}
+                            <div class="form-section compact">
+                                <h3>Legacy Compatibility</h3>
+                                <div class="form-row">
+                                    <div class="form-field">
+                                        <label>Legacy OpenAI Base URL</label>
+                                        <input id="s-openai-base-url" placeholder="https://api.openai.com/v1 or compatible endpoint">
+                                    </div>
+                                </div>
+                                <div class="settings-inline-note">Backward-compatibility escape hatch for older installs. For new custom providers, use Provider Chain Mode.</div>
                             </div>
                         </div>
-                        <div class="settings-inline-note">Backward-compatibility escape hatch for older installs. For new custom providers, use the dedicated <code>OpenAI Compatible</code> card instead.</div>
-                    </div>
+                    </details>
                     <div class="form-section compact">
                         <h3>Network Gate</h3>
                         <div class="form-row">${secretField({
@@ -288,6 +298,7 @@ export function renderSettingsPage() {
                             through the GGUF server configured in Advanced.
                         </div>
                         <div class="settings-toolbar">
+                            <button type="button" class="btn btn-default btn-sm" id="btn-use-provider-chain-roles">Use Provider Chain roles</button>
                             <button type="button" class="settings-ghost-btn" id="btn-refresh-model-catalog">Refresh Model Catalog</button>
                             <span id="settings-model-catalog-status" class="settings-inline-status">Model catalog is optional and failure-tolerant.</span>
                         </div>

@@ -74,6 +74,17 @@ export const apiClient = {
     ownerContextMode: (mode) => jsonPost('/api/owner/context-mode', { mode }),
     /** @returns {Promise<import('./api_types.js').OpenAICompatibleModelsResponse>} */
     openAICompatibleModels: (payload) => jsonPost('/api/openai-compatible/models', payload),
+    providerChain: () => fetchJson('/api/provider-chain', { cache: 'no-store' }),
+    saveProviderChain: (payload) => fetchJson('/api/provider-chain', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    }),
+    testProviderChain: (payload) => jsonPost('/api/provider-chain/test', payload),
+    providerChainModels: (payload) => jsonPost('/api/provider-chain/models', payload),
+    testProviderChainModel: (payload) => jsonPost('/api/provider-chain/test-model', payload),
+    promoteProviderChainModel: (payload) => jsonPost('/api/provider-chain/promote-model', payload),
+    providerChainBenchmarks: () => fetchJson('/api/provider-chain/benchmarks', { cache: 'no-store' }),
     extensions: () => fetchJson('/api/extensions', { cache: 'no-store' }),
     skillLifecycleQueue: () => fetchJson('/api/skills/lifecycle-queue', { cache: 'no-store' }),
     /** @returns {Promise<import('./api_types.js').SkillDeleteResponse>} */

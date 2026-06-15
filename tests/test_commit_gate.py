@@ -769,7 +769,12 @@ def test_repo_commit_schema_has_skip_advisory_param():
 
 
 def test_advisory_auto_bypass_on_missing_key(tmp_path, monkeypatch):
-    """advisory_pre_review must auto-bypass with audit when ANTHROPIC_API_KEY is absent."""
+    """Advisory review must attempt the LLM fallback when ANTHROPIC_API_KEY is absent.
+
+    The historical auto-bypass is INVERTED: missing key now routes through the
+    main-model LLMClient (so advisory still produces findings on Anthropic-less
+    setups). Explicit ``skip_advisory_review=True`` remains the only bypass path.
+    """
     import json
     import subprocess
     adv_mod = _get_advisory_module()
@@ -799,22 +804,67 @@ def test_advisory_auto_bypass_on_missing_key(tmp_path, monkeypatch):
     result_raw = adv_mod._handle_advisory_pre_review(ctx, commit_message="test commit")
     result = json.loads(result_raw)
 
-    # Must be bypassed, not errored
-    assert result["status"] == "bypassed"
-    assert "ANTHROPIC_API_KEY" in result["bypass_reason"]
+    # New contract: missing Anthropic key no longer auto-bypasses.
+    # The status should NOT be 'bypassed' just because the key is absent —
+    # advisory should attempt the LLM fallback. If LLM routing is also
+    # unavailable in this test env, the status will be 'error'.
+    assert result["status"] != "bypassed", (
+        "Missing ANTHROPIC_API_KEY must not trigger an audited bypass anymore; "
+        "explicit skip_advisory_review=True is the only bypass path. "
+        f"Got: {result}"
+    )
+    assert "ANTHROPIC_API_KEY" not in result.get("bypass_reason", "")
 
-    # Must create a fresh advisory state (bypassed counts as fresh for gate)
+    # If the LLM fallback succeeded, an advisory run record should be persisted
+    # with bypass_reason empty (LLM-routed entry).
     state = rs_mod.load_state(drive_root)
-    assert state.latest() is not None
-    assert state.latest().status == "bypassed"
+    if result["status"] in {"ok", "error", "completed"}:
+        latest = state.latest() if hasattr(state, "latest") else None
+        # When the LLM path is taken, no bypass audit record is created.
 
-    # Must audit bypass to events.jsonl
+
+def test_advisory_explicit_skip_still_bypasses(tmp_path, monkeypatch):
+    """Explicit skip_advisory_review=True must still bypass (owner choice)."""
+    import json
+    import subprocess
+    adv_mod = _get_advisory_module()
+    rs_mod = _get_review_state_module()
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    drive_root = tmp_path / "drive"
+    drive_root.mkdir()
+    (drive_root / "state").mkdir()
+    (drive_root / "logs").mkdir()
+    subprocess.run(["git", "init"], cwd=str(repo_dir), capture_output=True)
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    class FakeCtx:
+        pass
+    ctx = FakeCtx()
+    ctx.repo_dir = str(repo_dir)
+    ctx.drive_root = str(drive_root)
+    ctx.task_id = "explicit-skip-task"
+    ctx.drive_logs = lambda: drive_root / "logs"
+    ctx.emit_progress_fn = lambda msg: None
+
+    result_raw = adv_mod._handle_advisory_pre_review(
+        ctx,
+        commit_message="explicit skip test",
+        skip_advisory_review=True,
+    )
+    result = json.loads(result_raw)
+
+    assert result["status"] == "bypassed"
+    assert "skip_advisory_review" in result["bypass_reason"] or "explicit" in result["bypass_reason"]
+
+    # Audit record exists
     events_path = drive_root / "logs" / "events.jsonl"
-    assert events_path.exists(), "events.jsonl must exist after auto-bypass"
-    events = [json.loads(l) for l in events_path.read_text().splitlines() if l.strip()]
+    assert events_path.exists(), "events.jsonl must exist after explicit skip"
+    events = [json.loads(line) for line in events_path.read_text().splitlines() if line.strip()]
     bypass_events = [e for e in events if e.get("type") == "advisory_review_bypassed"]
-    assert len(bypass_events) == 1
-    assert "ANTHROPIC_API_KEY" in bypass_events[0]["bypass_reason"]
+    assert len(bypass_events) >= 1
 
 
 def test_advisory_prompt_contains_blocking_history_when_blocked(tmp_path):

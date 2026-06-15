@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Awaitable, Callable
 
+from ouroboros.provider_chain import load_provider_chain_config, provider_chain_has_enabled_entries
 from ouroboros.provider_models import (
     ANTHROPIC_DIRECT_DEFAULTS,
     CLOUDRU_DIRECT_DEFAULTS,
@@ -278,8 +279,18 @@ def classify_runtime_provider_change(before: dict, after: dict) -> str:
     return "none"
 
 
+def _has_provider_chain(settings: dict) -> bool:
+    try:
+        config, source, _path = load_provider_chain_config()
+        return source == "default_env_fallback" or provider_chain_has_enabled_entries(config)
+    except Exception:
+        return True
+
+
 def has_remote_provider(settings: dict) -> bool:
     """Return True when any supported remote-provider credential is configured."""
+    if _has_provider_chain(settings):
+        return True
     if any(
         str(settings.get(key, "") or "").strip()
         for key in (

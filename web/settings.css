@@ -123,6 +123,125 @@
     padding: 0 18px 18px;
 }
 
+.provider-chain-card {
+    margin-bottom: 14px;
+}
+
+.provider-chain-toolbar {
+    justify-content: flex-end;
+}
+
+.provider-chain-list {
+    display: grid;
+    gap: 12px;
+    margin-top: 14px;
+}
+
+.provider-chain-row {
+    border: 1px solid var(--ui-border);
+    border-radius: 8px;
+    padding: 12px;
+    background: color-mix(in srgb, var(--ui-surface) 94%, transparent);
+}
+
+.provider-chain-row-head,
+.provider-chain-test-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.provider-chain-row-actions,
+.provider-chain-test-row {
+    justify-content: flex-start;
+}
+
+.provider-chain-enabled {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+}
+
+.provider-chain-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 12px;
+}
+
+.provider-chain-test-row {
+    margin-top: 12px;
+}
+
+.provider-chain-test-row .settings-inline-status {
+    min-width: min(100%, 260px);
+}
+
+.settings-legacy-providers {
+    margin-bottom: 14px;
+}
+
+.settings-legacy-providers > summary {
+    cursor: pointer;
+    list-style: none;
+}
+
+.settings-legacy-providers > summary::-webkit-details-marker {
+    display: none;
+}
+
+.provider-model-lab-card {
+    margin-bottom: 14px;
+}
+
+.provider-model-lab-controls {
+    display: grid;
+    grid-template-columns: minmax(180px, 0.8fr) minmax(240px, 1.6fr) minmax(100px, 0.4fr) auto;
+    gap: 12px;
+    align-items: end;
+    margin-top: 14px;
+}
+
+.provider-model-lab-buttons,
+.provider-model-lab-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.provider-model-lab-table-wrap {
+    overflow-x: auto;
+    margin-top: 14px;
+}
+
+.provider-model-lab-table {
+    width: 100%;
+    border-collapse: collapse;
+    min-width: 840px;
+    font-size: 13px;
+}
+
+.provider-model-lab-table th,
+.provider-model-lab-table td {
+    border-bottom: 1px solid var(--ui-border);
+    padding: 8px;
+    text-align: left;
+    vertical-align: top;
+}
+
+.provider-model-lab-table [data-status="pass"] {
+    color: var(--ui-tone-ok);
+    font-weight: 600;
+}
+
+.provider-model-lab-table [data-status="fail"] {
+    color: var(--ui-tone-danger);
+    font-weight: 600;
+}
+
 .settings-extension-sections {
     display: flex;
     flex-direction: column;
@@ -632,7 +751,9 @@
     }
 
     .settings-model-grid,
-    .settings-effort-grid {
+    .settings-effort-grid,
+    .provider-chain-grid,
+    .provider-model-lab-controls {
         grid-template-columns: 1fr;
     }
 }

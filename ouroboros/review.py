@@ -98,8 +98,10 @@ MAX_FUNCTION_LINES = 300
 # strict cleanup/protected-artifact review follow-ups. Review cycle 2 added
 # durable executor panic-cleanup/backend-path helpers. Keep deliberate headroom
 # for small safety/review helpers so minor fixes do not churn this gate; pay down
-# with a focused simplification pass after the prerelease lands.
-MAX_TOTAL_FUNCTIONS = 3000
+# with a focused simplification pass after the prerelease lands. Bumped +19 to
+# 3019 for the LLM advisory fallback function (replaces ANTHROPIC_API_KEY hard
+# gate with main-model routing on Anthropic-less setups).
+MAX_TOTAL_FUNCTIONS = 3019
 # Grandfathered modules are accepted debt until their surfaces stabilize/split.
 GRANDFATHERED_OVERSIZED_MODULES = {
     "llm.py",

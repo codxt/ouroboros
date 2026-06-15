@@ -70,6 +70,15 @@ def collect_routes(
         api_model_catalog,
         api_openai_compatible_models,
     )
+    from ouroboros.gateway.provider_chain import (
+        api_provider_chain_benchmarks,
+        api_provider_chain_get,
+        api_provider_chain_models,
+        api_provider_chain_promote_model,
+        api_provider_chain_put,
+        api_provider_chain_test,
+        api_provider_chain_test_model,
+    )
     from ouroboros.gateway.schedules import (
         api_schedules_delete,
         api_schedules_list,
@@ -202,6 +211,13 @@ def collect_routes(
         Route("/api/chat/upload", endpoint=api_chat_upload, methods=["POST"]),
         Route("/api/chat/upload", endpoint=api_chat_upload_delete, methods=["DELETE"]),
         Route("/api/openai-compatible/models", endpoint=api_openai_compatible_models, methods=["POST"]),
+        Route("/api/provider-chain", endpoint=api_provider_chain_get, methods=["GET"]),
+        Route("/api/provider-chain", endpoint=api_provider_chain_put, methods=["PUT"]),
+        Route("/api/provider-chain/test", endpoint=api_provider_chain_test, methods=["POST"]),
+        Route("/api/provider-chain/models", endpoint=api_provider_chain_models, methods=["POST"]),
+        Route("/api/provider-chain/test-model", endpoint=api_provider_chain_test_model, methods=["POST"]),
+        Route("/api/provider-chain/promote-model", endpoint=api_provider_chain_promote_model, methods=["POST"]),
+        Route("/api/provider-chain/benchmarks", endpoint=api_provider_chain_benchmarks, methods=["GET"]),
         Route("/api/local-model/start", endpoint=api_local_model_start, methods=["POST"]),
         Route("/api/local-model/stop", endpoint=api_local_model_stop, methods=["POST"]),
         Route("/api/local-model/status", endpoint=api_local_model_status),

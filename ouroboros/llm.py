@@ -11,6 +11,12 @@ import time
 import copy
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from ouroboros.provider_chain import (
+    PROVIDER_CHAIN_SENTINEL,
+    load_provider_chain_config,
+    provider_chain_targets,
+    redacted_provider_chain_error,
+)
 from ouroboros.provider_models import normalize_anthropic_model_id, normalize_model_identity
 from ouroboros.utils import in_worker_process
 
@@ -19,6 +25,13 @@ log = logging.getLogger(__name__)
 DEFAULT_LIGHT_MODEL = "google/gemini-3.5-flash"
 _FALSE_LIKE_ENV_VALUES = {"", "0", "false", "no", "off"}
 _OPTIONAL_SAMPLING_PARAMS = ("temperature", "top_p", "top_k")
+_LEGACY_DIRECT_PROVIDER_PREFIXES = (
+    "openai::",
+    "anthropic::",
+    "cloudru::",
+    "gigachat::",
+)
+_PROVIDER_CHAIN_SENTINEL = PROVIDER_CHAIN_SENTINEL
 
 
 class LocalContextTooLargeError(RuntimeError):
@@ -358,6 +371,12 @@ class LLMClient:
     @staticmethod
     def _parse_provider_model(model: str) -> Tuple[str, str]:
         model_name = str(model or "").strip()
+        for prefix in _LEGACY_DIRECT_PROVIDER_PREFIXES:
+            if model_name.startswith(prefix):
+                return _PROVIDER_CHAIN_SENTINEL, "main"
+        if model_name.startswith("provider-chain::"):
+            role = model_name.split("::", 1)[1].strip().lower() or "main"
+            return _PROVIDER_CHAIN_SENTINEL, role
         for prefix, provider in (
             ("openai::", "openai"),
             ("anthropic::", "anthropic"),
@@ -383,6 +402,69 @@ class LLMClient:
         if provider == "gigachat":
             return f"gigachat/{resolved_model}"
         return f"openai-compatible/{resolved_model}"
+
+    @classmethod
+    def _provider_chain_role_for_model(cls, model: str) -> str:
+        provider, role_or_model = cls._parse_provider_model(model)
+        if provider == _PROVIDER_CHAIN_SENTINEL:
+            role = str(role_or_model or "main").strip().lower()
+            return role if role in {"main", "code", "light"} else "main"
+
+        model_name = str(model or "").strip()
+        configured_code = str(os.environ.get("OUROBOROS_MODEL_CODE", "") or "").strip()
+        configured_light = str(os.environ.get("OUROBOROS_MODEL_LIGHT", "") or "").strip()
+        if configured_code and model_name == configured_code:
+            return "code"
+        if model_name == configured_light or model_name == DEFAULT_LIGHT_MODEL:
+            return "light"
+        return "main"
+
+    @classmethod
+    def _model_requests_provider_chain(cls, model: str) -> bool:
+        provider, _ = cls._parse_provider_model(model)
+        return provider == _PROVIDER_CHAIN_SENTINEL
+
+    @classmethod
+    def _provider_chain_targets(cls, role: str) -> List[Dict[str, Any]]:
+        config, _source, _path = load_provider_chain_config()
+        return provider_chain_targets(config, role)
+
+    @staticmethod
+    def _sanitize_provider_chain_error(exc: BaseException, targets: List[Dict[str, Any]]) -> str:
+        return redacted_provider_chain_error(exc, targets)
+
+    def _chat_provider_chain(
+        self,
+        role: str,
+        targets: List[Dict[str, Any]],
+        messages: List[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]],
+        reasoning_effort: str,
+        max_tokens: int,
+        tool_choice: str,
+        temperature: Optional[float] = None,
+        no_proxy: bool = False,
+        timeout: Optional[float] = None,
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        last_error: Optional[BaseException] = None
+        for target in targets:
+            label = str(target.get("chain_label") or "provider")
+            try:
+                return self._chat_remote(
+                    target, messages, tools, reasoning_effort, max_tokens, tool_choice, temperature,
+                    no_proxy=no_proxy,
+                    timeout=timeout or float(target.get("request_timeout") or 120),
+                )
+            except Exception as exc:
+                last_error = exc
+                log.warning(
+                    "Provider-chain provider failed for role=%s label=%s model=%s error=%s",
+                    role,
+                    label,
+                    str(target.get("resolved_model") or ""),
+                    self._sanitize_provider_chain_error(exc, targets),
+                )
+        raise RuntimeError(f"Provider chain failed for role={role}") from last_error
 
     def _resolve_remote_target(self, model: str) -> Dict[str, Any]:
         provider, resolved_model = self._parse_provider_model(model)
@@ -502,6 +584,7 @@ class LLMClient:
             kwargs: Dict[str, Any] = {
                 "api_key": api_key,
                 "max_retries": 0,
+                "timeout": float(target.get("request_timeout") or 120),
             }
             if base_url:
                 kwargs["base_url"] = base_url
@@ -537,6 +620,7 @@ class LLMClient:
             kwargs: Dict[str, Any] = {
                 "api_key": api_key,
                 "max_retries": 0,
+                "timeout": float(target.get("request_timeout") or 120),
             }
             if base_url:
                 kwargs["base_url"] = base_url
@@ -799,6 +883,17 @@ class LLMClient:
         # consolidator, post-task threads, and supervisor dedup without each
         # call site having to remember no_proxy=True.
         no_proxy = no_proxy or in_worker_process()
+        chain_role = self._provider_chain_role_for_model(model)
+        chain_targets = self._provider_chain_targets(chain_role)
+        if chain_targets:
+            return self._chat_provider_chain(
+                chain_role, chain_targets, messages, tools, reasoning_effort, max_tokens, tool_choice,
+                temperature=temperature,
+                no_proxy=no_proxy,
+                timeout=timeout,
+            )
+        if self._model_requests_provider_chain(model):
+            raise RuntimeError(f"Provider chain has no enabled providers for role={chain_role}")
         target = self._resolve_remote_target(model)
         return self._chat_remote(
             target, messages, tools, reasoning_effort, max_tokens, tool_choice, temperature,
@@ -823,6 +918,36 @@ class LLMClient:
         no_proxy = no_proxy or in_worker_process()
         if tools:
             raise ValueError("chat_async does not support tool calls")
+        chain_role = self._provider_chain_role_for_model(model)
+        chain_targets = self._provider_chain_targets(chain_role)
+        if chain_targets:
+            last_error: Optional[BaseException] = None
+            for target in chain_targets:
+                try:
+                    return await asyncio.to_thread(
+                        self._chat_remote,
+                        target,
+                        messages,
+                        tools,
+                        reasoning_effort,
+                        max_tokens,
+                        tool_choice,
+                        temperature,
+                        no_proxy,
+                        timeout or float(target.get("request_timeout") or 120),
+                    )
+                except Exception as exc:
+                    last_error = exc
+                    log.warning(
+                        "Provider-chain async provider failed for role=%s label=%s model=%s error=%s",
+                        chain_role,
+                        str(target.get("chain_label") or "provider"),
+                        str(target.get("resolved_model") or ""),
+                        self._sanitize_provider_chain_error(exc, chain_targets),
+                    )
+            raise RuntimeError(f"Provider chain failed for role={chain_role}") from last_error
+        if self._model_requests_provider_chain(model):
+            raise RuntimeError(f"Provider chain has no enabled providers for role={chain_role}")
         target = self._resolve_remote_target(model)
         if target.get("provider") == "anthropic":
             return await asyncio.to_thread(

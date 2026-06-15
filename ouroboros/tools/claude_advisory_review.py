@@ -575,6 +575,205 @@ def _syntax_preflight_staged_py_files(
     )
 
 
+def _run_llm_advisory(
+    repo_dir: pathlib.Path,
+    commit_message: str,
+    ctx: ToolContext,
+    goal: str = "",
+    scope: str = "",
+    paths: Optional[List[str]] = None,
+    options: Optional[dict] = None,
+) -> tuple:
+    """LLM-routed advisory when ANTHROPIC_API_KEY is absent.
+
+    Builds the same advisory prompt the Claude SDK would use, runs it through
+    the normal LLMClient (main model by default; honors OUROBOROS_MODEL_ADVISORY
+    override), parses checklist output, and tracks cost the same way the SDK
+    branch does. Returns the same (items, raw_result, model_used, prompt_chars)
+    tuple shape as _run_claude_advisory so callers do not branch.
+    """
+    import time as _time
+    options = dict(options or {})
+    drive_root = options.get("drive_root")
+    include_repo_diff = bool(options.get("include_repo_diff", True))
+    review_surface = str(options.get("review_surface") or "repo")
+    expected_items = options.get("expected_items")
+
+    try:
+        setattr(ctx, "_last_claude_advisory_meta", {})
+    except Exception:
+        pass
+
+    # Resolve the advisory model: override slot if set, else fall back to main.
+    advisory_model_env = os.environ.get("OUROBOROS_MODEL_ADVISORY", "").strip()
+    if advisory_model_env:
+        model = advisory_model_env
+    else:
+        from ouroboros.config import SETTINGS_DEFAULTS  # type: ignore[attr-defined]
+        model = (
+            os.environ.get("OUROBOROS_MODEL", "").strip()
+            or str(SETTINGS_DEFAULTS.get("OUROBOROS_MODEL", ""))
+            or "minimaxai/minimax-m3"
+        )
+
+    if include_repo_diff:
+        diff_text = _get_staged_diff(repo_dir, paths=paths)
+        if diff_text.startswith("⚠️ ADVISORY_ERROR:"):
+            return [], diff_text, "", 0
+        changed_files_text = _get_changed_file_list(repo_dir, paths=paths)
+        if changed_files_text.startswith("⚠️ ADVISORY_ERROR:"):
+            return [], changed_files_text, "", 0
+        resolved_paths, touched_pack, omitted_paths = build_advisory_changed_context(
+            repo_dir,
+            changed_files_text=changed_files_text,
+            paths=paths,
+            exclude_paths={"docs/ARCHITECTURE.md"},
+        )
+        preflight_err = _syntax_preflight_staged_py_files(repo_dir, resolved_paths)
+        if preflight_err:
+            log.warning("Advisory skipped — syntax preflight blocked: %s", preflight_err.splitlines()[0])
+            return [], preflight_err, "", 0
+    else:
+        diff_text = "(not included; this advisory review is scoped to the supplied payload pack)"
+        changed_files_text = "(not included; this advisory review is scoped to the supplied payload pack)"
+        resolved_paths, touched_pack, omitted_paths = [], "", []
+
+    try:
+        prompt = _build_advisory_prompt(
+            repo_dir,
+            commit_message,
+            goal=goal,
+            scope=scope,
+            resolved_paths=resolved_paths,
+            drive_root=drive_root,
+            prompt_context={
+                "diff": diff_text,
+                "changed_files": changed_files_text,
+                "touched_pack": touched_pack,
+                "omitted_paths": omitted_paths,
+                "review_surface": review_surface,
+                "expected_items": expected_items,
+            },
+        )
+    except Exception as exc:
+        return [], f"⚠️ ADVISORY_ERROR: failed to build advisory prompt: {exc}", "", 0
+
+    prompt_chars = len(prompt)
+    if prompt_chars > _ADVISORY_PROMPT_MAX_CHARS:
+        tokens_approx = max(1, prompt_chars // 4)
+        warning = (
+            f"⚠️ ADVISORY_SKIPPED: advisory prompt too large "
+            f"({prompt_chars:,} chars, ~{tokens_approx:,} tokens > "
+            f"{_ADVISORY_PROMPT_MAX_CHARS:,} char limit). "
+            f"Advisory review skipped — non-blocking. Consider splitting the commit."
+        )
+        return [], warning, model, prompt_chars
+
+    from ouroboros.config import resolve_effort
+    effort = resolve_effort("scope_review")
+
+    log.info(
+        "Advisory LLM-routed call: model=%s prompt_chars=%d ANTHROPIC_API_KEY=absent",
+        model, prompt_chars,
+    )
+
+    _llm_start = _time.monotonic()
+    try:
+        from ouroboros.llm import LLMClient  # type: ignore[attr-defined]
+        from ouroboros.pricing import infer_provider_from_model as _infer_prov
+
+        llm = LLMClient()
+        messages = [{"role": "user", "content": prompt}]
+        response, usage = llm.chat(
+            messages=messages,
+            model=model,
+            max_tokens=8192,
+            reasoning_effort=effort,
+            no_proxy=True,
+        )
+    except Exception as exc:
+        err_msg = (
+            f"⚠️ ADVISORY_ERROR: LLM advisory call failed "
+            f"({type(exc).__name__}): {exc}"
+        )
+        log.error("Advisory LLM failure: %s", err_msg)
+        try:
+            setattr(ctx, "_last_claude_advisory_meta", {
+                "model": model,
+                "status": "error",
+                "error": err_msg,
+                "review_surface": review_surface,
+                "routed_via": "llm",
+            })
+        except Exception:
+            pass
+        return [], err_msg, model, prompt_chars
+
+    _llm_duration = _time.monotonic() - _llm_start
+    raw_text = str(response or "")
+    cost_usd = float((usage or {}).get("cost", 0) or 0)
+
+    if cost_usd > 0 and isinstance(ctx, ToolContext):
+        emit_review_usage(
+            ctx,
+            model=model,
+            cost_usd=cost_usd,
+            usage=usage or {},
+            source="advisory_llm_fallback",
+            provider=_infer_prov(model),
+            prompt_chars=prompt_chars,
+        )
+
+    try:
+        setattr(ctx, "_last_claude_advisory_meta", {
+            "model": model,
+            "status": "completed" if raw_text else "empty",
+            "cost_usd": cost_usd,
+            "usage": usage or {},
+            "review_surface": review_surface,
+            "effort": effort,
+            "routed_via": "llm",
+            "duration_sec": _llm_duration,
+        })
+    except Exception:
+        pass
+
+    if not raw_text.strip():
+        return [], "⚠️ ADVISORY_ERROR: LLM advisory returned empty output.", model, prompt_chars
+
+    items = _parse_advisory_output(raw_text)
+    if not items and raw_text and not raw_text.startswith("⚠️ ADVISORY_ERROR"):
+        items = _llm_extract_advisory_items(raw_text, ctx)
+        if items:
+            log.info("Advisory: structural parse failed, LLM fallback extracted %d items", len(items))
+
+    contract_error, contract_warning = _check_expected_items(items, expected_items)
+    if contract_error:
+        err_msg = (
+            f"⚠️ ADVISORY_ERROR: LLM advisory returned malformed checklist: {contract_error}"
+        )
+        try:
+            meta = dict(getattr(ctx, "_last_claude_advisory_meta", {}) or {})
+            meta["status"] = "error"
+            meta["error"] = err_msg
+            setattr(ctx, "_last_claude_advisory_meta", meta)
+        except Exception:
+            pass
+        return [], err_msg, model, prompt_chars
+
+    if contract_warning:
+        emit_review_event(ctx, {
+            "type": "advisory_contract_warning",
+            "model": model,
+            "cost_usd": cost_usd,
+            "warning": contract_warning,
+            "review_surface": review_surface,
+            "routed_via": "llm",
+        })
+
+    return items, raw_text, model, prompt_chars
+
+
 def _run_claude_advisory(
     repo_dir: pathlib.Path,
     commit_message: str,
@@ -584,10 +783,21 @@ def _run_claude_advisory(
     paths: Optional[List[str]] = None,
     options: Optional[dict] = None,
 ) -> tuple:
-    """Run read-only advisory review; raw_result starts with ADVISORY_ERROR on failure."""
+    """Run read-only advisory review via Claude SDK; falls back to LLM advisory
+    when ANTHROPIC_API_KEY is absent so advisory review still produces findings
+    instead of auto-bypassing.
+    """
     api_key = os.environ.get("ANTHROPIC_API_KEY", "")
     if not api_key:
-        return [], "⚠️ ADVISORY_ERROR: ANTHROPIC_API_KEY not set.", "", 0
+        return _run_llm_advisory(
+            repo_dir,
+            commit_message,
+            ctx,
+            goal=goal,
+            scope=scope,
+            paths=paths,
+            options=options,
+        )
 
     # Resolve model through the CLAUDE_CODE_MODEL setting.
     from ouroboros.gateways.claude_code import resolve_claude_code_model
@@ -1276,17 +1486,16 @@ def _handle_advisory_pre_review(
     task_id = str(getattr(ctx, "task_id", "") or "")
     state = load_state(drive_root)
 
-    # Auto-bypass missing Anthropic key with an audit record.
-    if not os.environ.get("ANTHROPIC_API_KEY", ""):
-        return _record_bypass(ctx, state, snapshot_hash, commit_message,
-                               "ANTHROPIC_API_KEY not set — auto-bypassed", task_id, drive_root,
-                               snapshot_paths=paths)
-
     # Explicit audited bypass.
     if skip_advisory_pre_review:
         return _record_bypass(ctx, state, snapshot_hash, commit_message,
                                "explicit skip_advisory_review=True", task_id, drive_root,
                                snapshot_paths=paths)
+
+    # NOTE: missing ANTHROPIC_API_KEY no longer auto-bypasses — _run_claude_advisory
+    # routes through _run_llm_advisory (main-model LLMClient) so advisory findings
+    # still gate commits on Anthropic-less setups. The explicit skip above remains
+    # the only audit-bypass path.
 
     readiness_warnings, changed_files, early_exit = _advisory_pre_sdk_gate(
         ctx=ctx,
